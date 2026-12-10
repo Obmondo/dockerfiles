@@ -15,9 +15,27 @@ jobs:
     permissions:
       contents: read
       packages: write
+    strategy:
+      matrix:
+        include:
+          # Every upload provider: the plain tags, unchanged for existing users.
+          - providers: "s3 az gcs"
+            suffix: ""
+          # S3 only: far smaller, and without the Azure CLI and gsutil CVEs.
+          - providers: "s3"
+            suffix: "-s3"
     steps:
       - name: Checkout code
         uses: actions/checkout@v2
+        with:
+          # Keep the job token out of .git/config.
+          persist-credentials: false
+
+      # Scheduled and push builds both get a YY.M.<run number> tag, so a fix
+      # merged mid-month gets its own version and no tag is ever overwritten.
+      - name: Compute version
+        id: version
+        run: echo "version=$(date -u +%y.%-m).${{ github.run_number }}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v1
@@ -28,10 +46,11 @@ jobs:
         with:
           images: ghcr.io/obmondo/postgres-logical-backup
           tags: |
-            type=schedule,pattern={{date 'YY.M'}}.0
+            type=raw,value=${{ steps.version.outputs.version }}
             type=raw,value=latest
           flavor: |
             latest=false
+            suffix=${{ matrix.suffix }}
       - name: Login to GitHub Container Registry
         uses: docker/login-action@v1
         with:
@@ -45,6 +64,8 @@ jobs:
         with:
           file: "./postgres-logical-backup/Dockerfile"
           context: .
+          build-args: |
+            PROVIDERS=${{ matrix.providers }}
           labels: ${{ steps.meta.outputs.labels }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
