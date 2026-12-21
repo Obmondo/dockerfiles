@@ -27,10 +27,14 @@ RUN apt-get update && apt-get install -y \
 # the weekly run overwrote the live mirrors.
 RUN grep -q 'REPOSRC="${REPOSRC:-' /usr/local/bin/snapshot_repo
 
-# Install the scheduled job as root's crontab only. It used to also be left in
-# /etc/cron.d, where cron reads it too.
-RUN echo "0 10 * * 0 /usr/local/bin/snapshot_repo >> /var/log/snapshot_repo.log 2>&1" | crontab - && \
-    touch /var/log/snapshot_repo.log
+# Fail the build if snapshot_repo lacks the guard that stops it when the
+# snapshot path is the live repo (obmondo-repository-mirror 3.3.17 and later).
+RUN grep -q 'assert_snapshot_path' /usr/local/bin/snapshot_repo
 
-# Start the cron service
-CMD ["cron", "-f"]
+RUN touch /var/log/snapshot_repo.log
+
+# The entrypoint installs the weekly job as root's crontab, with REPOSRC from
+# the container's environment, then starts cron. Jobs that cron starts do not
+# see the container's environment.
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+CMD ["/usr/local/bin/entrypoint.sh"]
