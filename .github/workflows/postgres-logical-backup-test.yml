@@ -1,0 +1,22 @@
+name: Test Logical backup
+
+on:
+  pull_request:
+    paths:
+      - "postgres-logical-backup/**"
+      - ".github/workflows/postgres-logical-backup-test.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Test the dump script
+        run: ./postgres-logical-backup/dump_test.sh

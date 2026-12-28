@@ -6,10 +6,7 @@ IFS=$'\n\t'
 ## NOTE, these env needs to be passed in the cronjob
 # PGHOST PGPASSWORD
 
-ALL_DB_SIZE_QUERY="select sum(pg_database_size(datname)::numeric) from pg_database;"
-PG_BIN=/usr/lib/postgresql/$PG_VERSION/bin
-DUMP_SIZE_COEFF=5
-ERRORCOUNT=0
+PG_BIN=${PG_DIR:-/usr/lib/postgresql}/$PG_VERSION/bin
 POSTGRES_OPERATOR=${POSTGRES_OPERATOR:=spilo}
 PGDATABASE=${PGDATABASE:-}
 LOGICAL_BACKUP_PROVIDER=${LOGICAL_BACKUP_PROVIDER:="s3"}
@@ -21,10 +18,6 @@ if [[ "${USE_PG_DUMP:-}" == "true" ]]; then
 else
   BACKUP_EXTENSION="sql.gz"
 fi
-
-function estimate_size {
-  "$PG_BIN"/psql -tqAc "${ALL_DB_SIZE_QUERY}"
-}
 
 function dump {
   echo "Taking dump from ${PGHOST} using ${USE_PG_DUMP:-pg_dumpall}" >&2
@@ -100,8 +93,6 @@ function aws_delete_outdated {
 }
 
 function aws_upload {
-  declare -r EXPECTED_SIZE="$1"
-
   # mimic bucket setup from Spilo
   # to keep logical backups at the same path as WAL
   # NB: $LOGICAL_BACKUP_S3_BUCKET_SCOPE_SUFFIX already contains the leading "/" when set by the Postgres Operator
@@ -109,40 +100,44 @@ function aws_upload {
 
   args=()
 
-  [[ ! -z "${EXPECTED_SIZE}" ]] && args+=("--expected-size=${EXPECTED_SIZE}")
   [[ ! -z "${LOGICAL_BACKUP_S3_ENDPOINT}" ]] && args+=("--endpoint-url=${LOGICAL_BACKUP_S3_ENDPOINT}")
   [[ ! -z "${LOGICAL_BACKUP_S3_REGION}" ]] && args+=("--region=${LOGICAL_BACKUP_S3_REGION}")
 
   echo "Uploading dump to s3"
-  aws s3 cp - "$PATH_TO_BACKUP" "${args[@]//\'/}"
+  aws s3 cp "$1" "$PATH_TO_BACKUP" "${args[@]//\'/}"
 }
 
 function gcs_upload {
   PATH_TO_BACKUP=gs://${LOGICAL_BACKUP_S3_BUCKET}"/"${POSTGRES_OPERATOR}"/"${LOGICAL_BACKUP_S3_BUCKET_SCOPE_SUFFIX}"/logical_backups/"$(date +%s).${BACKUP_EXTENSION}
 
-  gsutil -o Credentials:gs_service_key_file=${LOGICAL_BACKUP_GOOGLE_APPLICATION_CREDENTIALS} cp - "${PATH_TO_BACKUP}"
+  gsutil -o Credentials:gs_service_key_file=${LOGICAL_BACKUP_GOOGLE_APPLICATION_CREDENTIALS} cp "$1" "${PATH_TO_BACKUP}"
 }
 
 function upload {
   case $LOGICAL_BACKUP_PROVIDER in
+    "az")
+      az_upload "$1"
+      ;;
     "gcs")
-      gcs_upload
+      gcs_upload "$1"
       ;;
     "s3")
-      aws_upload $(($(estimate_size) / DUMP_SIZE_COEFF))
+      aws_upload "$1"
       aws_delete_outdated
+      ;;
+    *)
+      echo "unknown LOGICAL_BACKUP_PROVIDER: ${LOGICAL_BACKUP_PROVIDER}" >&2
+      exit 1
       ;;
   esac
 }
 
-if [[ "$LOGICAL_BACKUP_PROVIDER" == "az" ]]; then
-  dump | compress > /tmp/azure-backup.${BACKUP_EXTENSION}
-  az_upload /tmp/azure-backup.${BACKUP_EXTENSION}
+# Upload only a complete dump, so write it to a file first.
+BACKUP_FILE="${TMPDIR:-/tmp}/backup.${BACKUP_EXTENSION}"
 
-else
-  dump | compress | upload
-  [[ ${PIPESTATUS[0]} != 0 || ${PIPESTATUS[1]} != 0 || ${PIPESTATUS[2]} != 0 ]] && (( ERRORCOUNT += 1 ))
-  set +x
-
-  exit $ERRORCOUNT
+if ! dump | compress > "$BACKUP_FILE"; then
+  echo "The dump failed, so nothing is uploaded" >&2
+  exit 1
 fi
+
+upload "$BACKUP_FILE"
